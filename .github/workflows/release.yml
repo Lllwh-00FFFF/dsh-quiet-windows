@@ -42,7 +42,7 @@ jobs:
       # Keep the broken release installable for reproducibility, but warn every
       # user who explicitly requests it. OIDC publication grants this token.
       - name: Deprecate broken image result release
-        if: success()
+        if: always()
         run: >-
           npm deprecate dsh-quiet-windows@0.3.9
           "Broken quiet_shot image attachment can terminate a session with an attachmentId error. Upgrade to 0.3.10 or later."
