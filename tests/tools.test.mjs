@@ -424,7 +424,7 @@ test('常驻策略写进系统提示（先于任何工具选择生效）', async
   assert.match(text, /任何工具/, '要覆盖所有工具，而不只是本插件');
   assert.match(text, /后台/, '要给出默认做法：能后台就后台');
   // 策略必须与具体产品无关
-  for (const banned of ['wincu', 'ego-browser', 'Hyperdown']) {
+  for (const banned of ['wincu', 'ego-browser', 'example-product']) {
     assert.equal(text.includes(banned), false, '策略里不能出现具体产品名：' + banned);
   }
 });
@@ -439,4 +439,41 @@ test('没有 systemPrompt 服务时插件照样可用', async () => {
   const { apply } = await import(MODULE);
   apply(ctx, {});
   assert.equal(tools.size, 7, '工具照常注册');
+});
+
+test('截图默认不落盘：不往用户项目里建文件夹，也不写临时文件', async () => {
+  const seen = [];
+  const spawn = scriptedSpawn((argv) => {
+    seen.push(argv);
+    return { ok: true, hwnd: 7, width: 10, height: 10, unique_gray: 9, looks_blank: false,
+             data_base64: 'aGVsbG8=', mime: 'image/png' };
+  });
+  const { tools, ctx } = harness(spawn);
+  const { apply } = await import(MODULE);
+  apply(ctx, {});
+  await tools.get('quiet_shot').execute({ hwnd: 7 }, EXEC);
+  const shotArgv = seen.find((argv) => argv.includes('shot'));
+  assert.ok(shotArgv, '要调用 shot');
+  assert.ok(shotArgv.includes('--inline'), '默认直接回图');
+  assert.equal(shotArgv.includes('--out'), false, '默认不写文件');
+  assert.equal(shotArgv.some((part) => typeof part === 'string' && part.endsWith('.png')), false,
+    '参数里不该出现任何图片输出路径');
+  assert.equal(shotArgv.some((part) => typeof part === 'string' && part.includes('.dsh-quiet')), false,
+    '不能出现项目内的 .dsh-quiet');
+});
+
+test('截图渲染成图像内容块，模型直接看到画面', async () => {
+  const spawn = scriptedSpawn(() => ({
+    ok: true, hwnd: 7, width: 10, height: 10, unique_gray: 9, looks_blank: false,
+    data_base64: 'aGVsbG8=', mime: 'image/png',
+  }));
+  const { tools, ctx } = harness(spawn);
+  const { apply } = await import(MODULE);
+  apply(ctx, {});
+  const value = await tools.get('quiet_shot').execute({ hwnd: 7 }, EXEC);
+  const blocks = tools.get('quiet_shot').output.render({ hwnd: 7 }, value);
+  const image = blocks.find((block) => block.type === 'image');
+  assert.ok(image, '要返回 image 内容块');
+  assert.equal(image.data, 'aGVsbG8=');
+  assert.equal(image.mimeType, 'image/png');
 });

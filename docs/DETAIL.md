@@ -9,7 +9,7 @@
 | `quiet_launch` | 在屏幕外启动程序，返回窗口句柄 `hwnd`；只给 `url` 时自动挑浏览器离屏打开网页 |
 | `quiet_windows` | 列出**所有**可见顶层窗口（含屏幕上开着的），附带显示器布局、系统 DPI、前台窗口 |
 | `quiet_park` | 把已经在运行的窗口挪到屏幕外，不激活、不改大小 —— 用来接管用户自己开的程序 |
-| `quiet_shot` | 截图（PrintWindow）：窗口在屏幕外、被完全遮挡都拿得到画面 |
+| `quiet_shot` | 截图（PrintWindow）：窗口在屏幕外、被完全遮挡都拿得到画面；图像直接回给模型，默认不落盘 |
 | `quiet_tree` | 读 UI Automation 控件树：类型、文字、class、AutomationId、可用模式 |
 | `quiet_act` | 按控件执行 invoke / set / select / toggle / expand，不依赖前台与坐标；控件没有名字时用 `path` 定位 |
 | `quiet_close` | 收尾，先正常关闭再按需强杀 |
@@ -76,6 +76,18 @@
 | `quiet_park` 收到不认识的 hwnd | 拒绝执行——没有 pid 就无法排除句柄复用，动错窗口比不操作更糟 |
 
 启动记录在真正启动进程**之后立刻**落盘，因为超时可能发生在任何时刻。
+
+## 临时文件都放在系统临时目录
+
+插件的产物不写进用户的项目目录：
+
+| 内容 | 位置 |
+|---|---|
+| `quiet_shot` 的截图 | 默认**不落盘**（图像直接回给模型）；超过 1.5 MB 才写到 `%TEMP%\dsh-quiet-shots\` |
+| 启动记录 | `%TEMP%\dsh-quiet-launch\` |
+| 浏览器的独立 profile | `%TEMP%\dsh-quiet-profiles\`（清理 6 小时前的旧目录） |
+
+只有用户显式要求的产物才应该出现在项目里。
 
 ## 限制（都是实测结论）
 

@@ -11,13 +11,15 @@
  * @module dsh-quiet-windows
  */
 import { fileURLToPath } from 'node:url';
-import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { join, resolve as resolvePath } from 'node:path';
 
 export const name = 'quiet-windows';
 export const inject = ['subprocess', 'tools', 'systemPrompt'];
+
+/** 截图内联上限（字节）。超过就落盘到系统临时目录，只回路径。 */
+const SHOT_INLINE_MAX = 1_572_864;
 
 /**
  * 常驻策略：写进系统提示，先于任何工具选择生效。
@@ -536,7 +538,7 @@ function buildTools(ctx, cfg) {
   tools.push({
     name: 'quiet_shot',
     isConcurrencySafe: () => true,
-    description: '截取一个窗口自己的画面并存成 PNG，返回路径。画面来自窗口的渲染表面，所以窗口在屏幕外、被别的窗口完全盖住都能拿到；被最小化时可能变黑（looks_blank 会标出来）。\n**判据：凡是“从屏幕像素里抓图”的办法都不能用**——它们要求窗口真的显示在用户屏幕上，而且会把挡在前面的其它窗口一起拍进去。自己拼截图 API 也不必，这里已经处理了遮挡、离屏和 DPI。',
+    description: '截取一个窗口自己的画面并直接返回图像（不写文件）。画面来自窗口的渲染表面，所以窗口在屏幕外、被别的窗口完全盖住都能拿到；被最小化时可能变黑（looks_blank 会标出来）。图像过大时才落盘到系统临时目录并返回路径。\n**判据：凡是“从屏幕像素里抓图”的办法都不能用**——它们要求窗口真的显示在用户屏幕上，而且会把挡在前面的其它窗口一起拍进去。自己拼截图 API 也不必，这里已经处理了遮挡、离屏和 DPI。',
     parameters: {
       type: 'object',
       properties: { hwnd: { type: 'number', description: '窗口句柄，来自 quiet_launch 或 quiet_windows。' } },
@@ -545,31 +547,27 @@ function buildTools(ctx, cfg) {
     output: { schema: OBJECT_SCHEMA, render: (_args, value) => {
       const rec = asRecord(value);
       if (rec.ok !== true) return text([failText(rec, '截图失败')]);
-      const lines = [
-        '截图：' + rec.path,
-        '尺寸：' + rec.width + 'x' + rec.height + '，灰阶种类：' + rec.unique_gray,
-      ];
+      const lines = ['尺寸：' + rec.width + 'x' + rec.height + '，灰阶种类：' + rec.unique_gray];
       if (rec.looks_blank === true) {
         lines.push('警告：画面接近纯色，这个应用可能在屏幕外停止绘制。可改用虚拟显示器，或短暂把窗口搬到屏幕内。');
-      } else {
-        lines.push('下一步：用 read_image 读取这个路径查看画面。');
       }
-      return text(lines);
+      const blocks = [{ type: 'text', text: lines.join('\n') }];
+      if (typeof rec.data_base64 === 'string' && rec.data_base64.length > 0) {
+        blocks.push({ type: 'image', data: rec.data_base64, mimeType: typeof rec.mime === 'string' ? rec.mime : 'image/png' });
+        return blocks;
+      }
+      if (typeof rec.path === 'string') {
+        blocks[0].text += '\n图像较大，已存到：' + rec.path + '\n下一步：用 read_image 读取这个路径。';
+      }
+      return blocks;
     } },
     timeoutMs: 60000,
     async execute(rawArgs, exec) {
       const args = asRecord(rawArgs);
       const hwnd = requiredNumber(args, 'hwnd', '窗口句柄');
-      const cwd = sessionCwd(exec);
-      const dir = join(cwd, '.dsh-quiet');
-      try {
-        mkdirSync(dir, { recursive: true });
-      } catch {
-        /* 目录已存在 */
-      }
-      const out = join(dir, 'win-' + hwnd + '-' + Date.now() + '.png');
-      return runHelper(ctx, cfg, withExpectedPid(['shot', '--hwnd', String(hwnd), '--out', out], hwnd), {
-        cwd, signal: exec?.signal,
+      return runHelper(ctx, cfg, withExpectedPid(
+        ['shot', '--hwnd', String(hwnd), '--inline', '--inline-max', String(SHOT_INLINE_MAX)], hwnd), {
+        cwd: sessionCwd(exec), signal: exec?.signal,
       });
     },
   });

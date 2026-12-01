@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import io
 import json
 import os
 import re
@@ -411,8 +413,13 @@ def park_existing(hwnd: int, allow_activate: bool = False) -> dict:
 
 
 # ------------------------------------------------------------------- capture
-def shot(hwnd: int, out: str) -> dict:
-    """截窗口画面。PrintWindow 失败就不落盘 —— 半黑的图比"没有图"更容易骗到模型。"""
+def shot(hwnd: int, out: str | None = None, inline: bool = False,
+         inline_max: int = 1_572_864) -> dict:
+    """截窗口画面。PrintWindow 失败就不落盘 —— 半黑的图比"没有图"更容易骗到模型。
+
+    inline=True 时把 PNG 直接放进返回值（不写文件）：截图只是给模型看一眼，
+    没必要在磁盘上留东西。超过 inline_max 字节才落盘，返回路径。
+    """
     import win32ui
     from PIL import Image
 
@@ -440,15 +447,29 @@ def shot(hwnd: int, out: str) -> dict:
         gray = img.convert("L")
         uniq = len(gray.getcolors(maxcolors=1 << 18) or [])
         extrema = gray.getextrema()
-        os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
-        img.save(out)
-        return {
-            "ok": True, "path": os.path.abspath(out), "hwnd": hwnd,
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        png = buf.getvalue()
+        result = {
+            "ok": True, "hwnd": hwnd,
             "width": img.width, "height": img.height,
             "unique_gray": uniq, "range": list(extrema),
             # 纯色/黑图 => 这个应用在屏幕外不画，应降级
             "looks_blank": uniq <= 3 or (extrema[1] - extrema[0] < 8),
         }
+        if inline and len(png) <= inline_max:
+            result["data_base64"] = base64.b64encode(png).decode("ascii")
+            result["mime"] = "image/png"
+            return result
+        target = out
+        if not target:
+            target = os.path.join(tempfile.gettempdir(), "dsh-quiet-shots",
+                                  f"win-{hwnd}-{int(time.time() * 1000)}.png")
+        os.makedirs(os.path.dirname(os.path.abspath(target)) or ".", exist_ok=True)
+        with open(target, "wb") as handle:
+            handle.write(png)
+        result["path"] = os.path.abspath(target)
+        return result
     finally:
         try:
             if bmp is not None:
@@ -843,7 +864,11 @@ def main() -> int:
 
     p = sub.add_parser("shot")
     p.add_argument("--hwnd", type=int, required=True)
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", default=None, help="图片保存路径；不给则不落盘")
+    p.add_argument("--inline", action="store_true",
+                   help="把 PNG 直接放进返回值（不写文件）")
+    p.add_argument("--inline-max", type=int, default=1_572_864,
+                   help="内联上限（字节），超过则改用文件并返回路径")
     p.add_argument("--expect-pid", type=int, default=None)
 
     p = sub.add_parser("tree")
@@ -927,7 +952,8 @@ def main() -> int:
         else:
             res = {"ok": False, "error": "需要 --hwnd 或 --title"}
     elif a.cmd == "shot":
-        res = verify_pid(a.hwnd, a.expect_pid) or shot(a.hwnd, a.out)
+        res = verify_pid(a.hwnd, a.expect_pid) or shot(
+            a.hwnd, a.out, inline=a.inline, inline_max=a.inline_max)
     elif a.cmd == "tree":
         res = verify_pid(a.hwnd, a.expect_pid)
         if res is None:
