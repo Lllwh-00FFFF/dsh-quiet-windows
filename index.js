@@ -34,6 +34,7 @@ const DESKTOP_POLICY = [
 
 const HELPER = fileURLToPath(new URL('./helper/quietwin.py', import.meta.url));
 const STDOUT_LIMIT = 4 * 1024 * 1024;
+const INLINE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 const DEFAULTS = {
   pythonPath: 'python',
@@ -79,6 +80,23 @@ const OBJECT_SCHEMA = { type: 'object', additionalProperties: true };
 
 function text(lines) {
   return [{ type: 'text', text: lines.join('\n') }];
+}
+
+/** DSH core image blocks own a durable attachment, not a wire-level base64 payload. */
+async function attachInlineImage(ctx, rec) {
+  if (typeof rec.data_base64 !== 'string' || rec.data_base64 === '') return null;
+  const attachments = typeof ctx.get === 'function' ? ctx.get('attachments') : undefined;
+  if (attachments === undefined || typeof attachments.saveImage !== 'function') return null;
+  const mediaType = typeof rec.mime === 'string' && INLINE_IMAGE_TYPES.has(rec.mime) ? rec.mime : 'image/png';
+  const data = Buffer.from(rec.data_base64, 'base64');
+  if (data.byteLength === 0 || data.toString('base64') !== rec.data_base64) {
+    throw new Error('截图返回了无效的 Base64 数据。');
+  }
+  return attachments.saveImage({
+    data,
+    mediaType,
+    name: 'quiet-window-' + rec.hwnd + '.png',
+  });
 }
 
 // ---------------------------------------------------------------- python 解析
@@ -552,8 +570,8 @@ function buildTools(ctx, cfg) {
         lines.push('警告：画面接近纯色，这个应用可能在屏幕外停止绘制。可改用虚拟显示器，或短暂把窗口搬到屏幕内。');
       }
       const blocks = [{ type: 'text', text: lines.join('\n') }];
-      if (typeof rec.data_base64 === 'string' && rec.data_base64.length > 0) {
-        blocks.push({ type: 'image', data: rec.data_base64, mimeType: typeof rec.mime === 'string' ? rec.mime : 'image/png' });
+      if (rec.attachment !== undefined) {
+        blocks.push({ type: 'image', attachment: rec.attachment });
         return blocks;
       }
       if (typeof rec.path === 'string') {
@@ -565,9 +583,24 @@ function buildTools(ctx, cfg) {
     async execute(rawArgs, exec) {
       const args = asRecord(rawArgs);
       const hwnd = requiredNumber(args, 'hwnd', '窗口句柄');
-      return runHelper(ctx, cfg, withExpectedPid(
+      const value = await runHelper(ctx, cfg, withExpectedPid(
         ['shot', '--hwnd', String(hwnd), '--inline', '--inline-max', String(SHOT_INLINE_MAX)], hwnd), {
         cwd: sessionCwd(exec), signal: exec?.signal,
+      });
+      if (value.ok !== true) return value;
+      const cwd = sessionCwd(exec);
+      if (typeof value.data_base64 === 'string' && value.data_base64 !== '') {
+        const attachment = await attachInlineImage(ctx, value);
+        if (attachment !== null) {
+          delete value.data_base64;
+          delete value.path;
+          return { ...value, attachment };
+        }
+      }
+      if (typeof value.path === 'string' && value.path !== '') return value;
+      const out = join(tmpdir(), 'dsh-quiet-shots', 'win-' + hwnd + '-' + Date.now() + '.png');
+      return runHelper(ctx, cfg, withExpectedPid(['shot', '--hwnd', String(hwnd), '--out', out], hwnd), {
+        cwd, signal: exec?.signal,
       });
     },
   });

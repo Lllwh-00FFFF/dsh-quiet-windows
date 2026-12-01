@@ -15,8 +15,22 @@ const MODULE = new URL('../index.js', import.meta.url).href;
 function harness(spawnImpl) {
   const tools = new Map();
   const sections = [];
+  const attachmentRef = {
+    attachmentId: 'sha256:' + 'a'.repeat(64),
+    mediaType: 'image/png', bytes: 5, width: 10, height: 10,
+  };
+  const savedImages = [];
   const ctx = {
     subprocess: { spawn: spawnImpl },
+    get(name) {
+      if (name !== 'attachments') return undefined;
+      return {
+        async saveImage(input) {
+          savedImages.push(input);
+          return attachmentRef;
+        },
+      };
+    },
     tools: {
       register(def) {
         tools.set(def.name, def);
@@ -32,7 +46,7 @@ function harness(spawnImpl) {
     },
     effect() {},
   };
-  return { tools, ctx, sections };
+  return { tools, ctx, sections, savedImages, attachmentRef };
 }
 
 /** 永远失败的 spawn：模拟「这台机器没有装好依赖的 Python」。 */
@@ -462,18 +476,58 @@ test('截图默认不落盘：不往用户项目里建文件夹，也不写临�
     '不能出现项目内的 .dsh-quiet');
 });
 
-test('截图渲染成图像内容块，模型直接看到画面', async () => {
+test('截图先存成 DSH 附件，再渲染内部图像内容块', async () => {
   const spawn = scriptedSpawn(() => ({
     ok: true, hwnd: 7, width: 10, height: 10, unique_gray: 9, looks_blank: false,
     data_base64: 'aGVsbG8=', mime: 'image/png',
   }));
-  const { tools, ctx } = harness(spawn);
+  const { tools, ctx, savedImages, attachmentRef } = harness(spawn);
   const { apply } = await import(MODULE);
   apply(ctx, {});
   const value = await tools.get('quiet_shot').execute({ hwnd: 7 }, EXEC);
   const blocks = tools.get('quiet_shot').output.render({ hwnd: 7 }, value);
   const image = blocks.find((block) => block.type === 'image');
   assert.ok(image, '要返回 image 内容块');
-  assert.equal(image.data, 'aGVsbG8=');
-  assert.equal(image.mimeType, 'image/png');
+  assert.equal(image.attachment, attachmentRef, 'DSH 内部图片块必须引用附件，不能直接塞 Base64');
+  assert.equal(image.data, undefined);
+  assert.equal(value.data_base64, undefined, 'Base64 不应重复进入持久化工具结果');
+  assert.equal(savedImages.length, 1);
+  assert.equal(savedImages[0].mediaType, 'image/png');
+  assert.deepEqual([...savedImages[0].data], [104, 101, 108, 108, 111]);
+  assert.equal(savedImages[0].name, 'quiet-window-7.png');
+  assert.doesNotThrow(() => image.attachment.attachmentId);
+});
+
+test('没有附件服务时截图降级为临时 PNG', async () => {
+  const seen = [];
+  const spawn = scriptedSpawn((argv) => {
+    seen.push(argv);
+    return {
+      ok: true, hwnd: 7, width: 10, height: 10, unique_gray: 9, looks_blank: false,
+      data_base64: 'aGVsbG8=', mime: 'image/png',
+    };
+  });
+  const { tools, ctx } = harness(spawn);
+  ctx.get = () => undefined;
+  const { apply } = await import(MODULE);
+  apply(ctx, {});
+  const value = await tools.get('quiet_shot').execute({ hwnd: 7 }, EXEC);
+  const shots = seen.filter((argv) => argv.includes('shot'));
+  assert.equal(shots.length, 2, '内联结果没有附件接收方时，重新截取到临时文件');
+  assert.ok(shots[1].includes('--out'));
+  assert.equal(value.data_base64, 'aGVsbG8=');
+  const image = tools.get('quiet_shot').output.render({}, value).find((block) => block.type === 'image');
+  assert.equal(image, undefined, '不能直接返回缺少 attachment 的内部图片块');
+});
+
+test('附件存储拒绝图片时报告原因，不生成畸形图片块', async () => {
+  const spawn = scriptedSpawn(() => ({
+    ok: true, hwnd: 7, width: 10, height: 10, unique_gray: 9, looks_blank: false,
+    data_base64: 'aGVsbG8=', mime: 'image/png',
+  }));
+  const { tools, ctx } = harness(spawn);
+  ctx.get = () => ({ saveImage: async () => { throw new Error('图片超出附件上限'); } });
+  const { apply } = await import(MODULE);
+  apply(ctx, {});
+  await assert.rejects(() => tools.get('quiet_shot').execute({ hwnd: 7 }, EXEC), /图片超出附件上限/);
 });
